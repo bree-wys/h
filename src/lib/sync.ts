@@ -1,11 +1,12 @@
 import "server-only";
-import { and, eq, gte } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, lt, or } from "drizzle-orm";
 import { db, ensureDb, schema } from "@/db";
 import type { Reservation } from "@/db/schema";
 import { eventLabel, fetchIcal } from "./ical";
 import { today } from "./dates";
+import { removePhotoFile } from "./uploads";
 
-const { properties, reservations, cleanings } = schema;
+const { properties, reservations, cleanings, photos } = schema;
 
 /**
  * Garantit qu'un ménage existe le jour du départ d'une réservation confirmée.
@@ -19,12 +20,15 @@ export async function ensureCleaningFor(
     where: eq(cleanings.reservationId, reservation.id),
   });
   if (!existing) {
-    await db.insert(cleanings).values({
-      propertyId: reservation.propertyId,
-      reservationId: reservation.id,
-      date: reservation.endDate,
-      cleanerId: defaultCleanerId,
-    });
+    await db
+      .insert(cleanings)
+      .values({
+        propertyId: reservation.propertyId,
+        reservationId: reservation.id,
+        date: reservation.endDate,
+        cleanerId: defaultCleanerId,
+      })
+      .onConflictDoNothing(); // une synchro simultanée l'a peut-être déjà créé
   } else if (existing.status === "todo" && existing.date !== reservation.endDate) {
     await db
       .update(cleanings)
@@ -39,11 +43,18 @@ export async function cancelReservation(reservationId: string): Promise<void> {
     .update(reservations)
     .set({ status: "cancelled" })
     .where(eq(reservations.id, reservationId));
-  await db
-    .delete(cleanings)
-    .where(
-      and(eq(cleanings.reservationId, reservationId), eq(cleanings.status, "todo")),
-    );
+  const pending = await db.query.cleanings.findMany({
+    where: and(eq(cleanings.reservationId, reservationId), eq(cleanings.status, "todo")),
+    columns: { id: true },
+  });
+  if (pending.length === 0) return;
+  const ids = pending.map((c) => c.id);
+  const files = await db.query.photos.findMany({ where: inArray(photos.cleaningId, ids) });
+  await db.batch([
+    db.delete(photos).where(inArray(photos.cleaningId, ids)),
+    db.delete(cleanings).where(inArray(cleanings.id, ids)),
+  ]);
+  await Promise.all(files.map((f) => removePhotoFile(f.fileName)));
 }
 
 export type SyncResult = {
@@ -74,7 +85,7 @@ export async function syncProperty(propertyId: string): Promise<SyncResult> {
       const existing = await db.query.reservations.findFirst({
         where: and(eq(reservations.propertyId, propertyId), eq(reservations.uid, e.uid)),
       });
-      let row: Reservation;
+      let row: Reservation | undefined;
       if (!existing) {
         [row] = await db
           .insert(reservations)
@@ -86,8 +97,9 @@ export async function syncProperty(propertyId: string): Promise<SyncResult> {
             endDate: e.end,
             source: "ical",
           })
+          .onConflictDoNothing()
           .returning();
-        result.added++;
+        if (row) result.added++;
       } else {
         const changed =
           existing.startDate !== e.start ||
@@ -100,7 +112,7 @@ export async function syncProperty(propertyId: string): Promise<SyncResult> {
           .returning();
         if (changed) result.updated++;
       }
-      if (row.endDate >= today()) {
+      if (row && row.endDate >= today()) {
         await ensureCleaningFor(row, property.defaultCleanerId);
       }
     }
@@ -145,3 +157,16 @@ export async function syncAll(): Promise<SyncResult[]> {
   return results;
 }
 
+/**
+ * Synchronise les logements dont le calendrier n'a pas été lu depuis `maxAgeMinutes`.
+ * Appelé en arrière-plan à l'ouverture du tableau de bord.
+ */
+export async function syncStale(maxAgeMinutes = 30): Promise<void> {
+  await ensureDb();
+  const limit = new Date(Date.now() - maxAgeMinutes * 60_000);
+  const stale = await db.query.properties.findMany({
+    where: or(isNull(properties.lastSyncedAt), lt(properties.lastSyncedAt, limit)),
+    columns: { id: true, icalUrl: true },
+  });
+  for (const p of stale) if (p.icalUrl) await syncProperty(p.id);
+}

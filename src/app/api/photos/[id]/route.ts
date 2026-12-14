@@ -1,10 +1,7 @@
-import fs from "node:fs/promises";
 import { eq } from "drizzle-orm";
 import { db, ensureDb, schema } from "@/db";
 import { getCurrentUser } from "@/lib/auth";
-import { photoPath } from "@/lib/uploads";
-
-const TYPES: Record<string, string> = { jpg: "image/jpeg", png: "image/png", webp: "image/webp" };
+import { readPhoto } from "@/lib/uploads";
 
 export async function GET(_req: Request, ctx: RouteContext<"/api/photos/[id]">) {
   const user = await getCurrentUser();
@@ -22,16 +19,12 @@ export async function GET(_req: Request, ctx: RouteContext<"/api/photos/[id]">) 
     if (c?.cleanerId !== user.id) return new Response("Accès refusé", { status: 403 });
   }
 
-  try {
-    const data = await fs.readFile(photoPath(photo.fileName));
-    const ext = photo.fileName.split(".").pop() ?? "jpg";
-    return new Response(new Uint8Array(data), {
-      headers: {
-        "Content-Type": TYPES[ext] ?? "application/octet-stream",
-        "Cache-Control": "private, max-age=86400",
-      },
-    });
-  } catch {
-    return new Response("Fichier manquant", { status: 404 });
-  }
+  const file = await readPhoto(photo.fileName);
+  if (!file) return new Response("Fichier manquant", { status: 404 });
+  return new Response(file.body, {
+    headers: {
+      "Content-Type": file.contentType,
+      "Cache-Control": "private, max-age=86400",
+    },
+  });
 }

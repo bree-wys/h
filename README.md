@@ -49,7 +49,25 @@ pnpm lint         # vérification du code
 pnpm db:generate  # nouvelle migration après modification de src/db/schema.ts
 ```
 
-## Mise en production (à prévoir)
+## Mise en ligne sur Vercel
 
-- Base de données : [Turso](https://turso.tech) (`DATABASE_URL=libsql://…` + `DATABASE_AUTH_TOKEN`).
-- Photos : stockées dans `data/uploads/` ; sur un hébergement sans disque persistant (Vercel), il faudra un stockage d'objets (S3, Vercel Blob…).
+L'application est prête pour Vercel (région Paris, `vercel.json`) avec :
+- **Turso** pour la base de données (les migrations sont appliquées à chaque déploiement) ;
+- **Vercel Blob** (accès privé) pour les photos ;
+- une **tâche planifiée** quotidienne qui relit les calendriers Airbnb, en plus d'une relecture
+  en arrière-plan à chaque ouverture du tableau de bord (si la dernière date de plus de 30 min).
+
+Étapes :
+
+1. **Turso** : créez un compte sur https://turso.tech, puis une base (région Paris ou Francfort).
+   Notez son URL (`libsql://…`) et créez un jeton (*Create Token*).
+2. **Vercel** : https://vercel.com/new → importez le dépôt GitHub.
+   Avant de cliquer sur *Deploy*, ajoutez les variables d'environnement :
+   `SESSION_SECRET`, `DATABASE_URL`, `DATABASE_AUTH_TOKEN`, `CRON_SECRET`, `APP_TIMEZONE`.
+3. **Photos** : dans le projet Vercel → *Storage* → *Create* → *Blob* → reliez-le au projet
+   (ajoute `BLOB_READ_WRITE_TOKEN`), puis redéployez.
+4. Ouvrez l'adresse fournie par Vercel et créez le compte administrateur.
+
+Sur l'offre gratuite de Vercel, la tâche planifiée ne peut tourner qu'une fois par jour.
+Pour une synchronisation plus fréquente, un service gratuit comme https://cron-job.org peut appeler
+`https://<votre-site>/api/cron/sync` toutes les 30 min avec l'en-tête `Authorization: Bearer <CRON_SECRET>`.

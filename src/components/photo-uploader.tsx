@@ -1,6 +1,6 @@
 "use client";
 
-import { startTransition, useActionState, useState } from "react";
+import { useState, useTransition } from "react";
 import { Camera, LoaderCircle } from "lucide-react";
 import type { FormState } from "@/lib/forms";
 import { FormMessage } from "./forms";
@@ -25,24 +25,42 @@ async function shrink(file: File): Promise<File> {
   }
 }
 
+/**
+ * Envoi des photos une par une : chaque requête reste petite
+ * (Vercel limite le corps d'une requête à 4,5 Mo).
+ */
 export function PhotoUploader({
   action,
 }: {
   action: (state: FormState, fd: FormData) => Promise<FormState>;
 }) {
-  const [state, formAction, pending] = useActionState(action, undefined);
-  const [preparing, setPreparing] = useState(false);
-  const busy = pending || preparing;
+  const [state, setState] = useState<FormState>(undefined);
+  const [progress, setProgress] = useState<string | null>(null);
+  const [pending, startTransition] = useTransition();
+  const busy = pending || progress !== null;
 
-  async function onChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const files = Array.from(e.target.files ?? []);
-    if (files.length === 0) return;
-    setPreparing(true);
-    const fd = new FormData();
-    for (const f of files.slice(0, 10)) fd.append("photos", await shrink(f));
-    setPreparing(false);
+  function onChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.target.files ?? []).slice(0, 10);
     e.target.value = "";
-    startTransition(() => formAction(fd));
+    if (files.length === 0) return;
+    setState(undefined);
+
+    startTransition(async () => {
+      let sent = 0;
+      for (const [i, f] of files.entries()) {
+        setProgress(`Envoi ${i + 1}/${files.length}…`);
+        const fd = new FormData();
+        fd.append("photos", await shrink(f));
+        const res = await action(undefined, fd);
+        if (res?.error) {
+          setState({ error: res.error });
+          break;
+        }
+        sent++;
+      }
+      setProgress(null);
+      if (sent === files.length) setState({ success: `${sent} photo(s) ajoutée(s).` });
+    });
   }
 
   return (
@@ -62,7 +80,7 @@ export function PhotoUploader({
         className={`btn-secondary w-full ${busy ? "pointer-events-none opacity-60" : ""}`}
       >
         {busy ? <LoaderCircle className="animate-spin" /> : <Camera />}
-        {busy ? "Envoi en cours…" : "Ajouter des photos"}
+        {busy ? (progress ?? "Envoi en cours…") : "Ajouter des photos"}
       </label>
     </div>
   );

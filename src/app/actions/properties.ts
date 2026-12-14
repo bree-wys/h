@@ -99,7 +99,21 @@ export async function deleteProperty(id: string): Promise<void> {
   const files = cleaningIds.length
     ? await db.query.photos.findMany({ where: inArray(photos.cleaningId, cleaningIds) })
     : [];
-  await db.delete(properties).where(eq(properties.id, id));
+  // Suppressions explicites : les cascades SQLite ne sont pas garanties sur une base distante.
+  await db.batch([
+    db
+      .delete(photos)
+      .where(
+        inArray(
+          photos.cleaningId,
+          db.select({ id: cleanings.id }).from(cleanings).where(eq(cleanings.propertyId, id)),
+        ),
+      ),
+    db.delete(cleanings).where(eq(cleanings.propertyId, id)),
+    db.delete(reservations).where(eq(reservations.propertyId, id)),
+    db.delete(checklistItems).where(eq(checklistItems.propertyId, id)),
+    db.delete(properties).where(eq(properties.id, id)),
+  ]);
   await Promise.all(files.map((f) => removePhotoFile(f.fileName)));
   revalidatePath("/", "layout");
   redirect("/logements");

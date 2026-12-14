@@ -62,7 +62,10 @@ export async function createCleaning(_: FormState, fd: FormData): Promise<FormSt
 export async function deleteCleaning(id: string): Promise<void> {
   await requireAdmin();
   const list = await db.query.photos.findMany({ where: eq(photos.cleaningId, id) });
-  await db.delete(cleanings).where(eq(cleanings.id, id));
+  await db.batch([
+    db.delete(photos).where(eq(photos.cleaningId, id)),
+    db.delete(cleanings).where(eq(cleanings.id, id)),
+  ]);
   await Promise.all(list.map((p) => removePhotoFile(p.fileName)));
   revalidatePath("/", "layout");
   redirect("/menages");

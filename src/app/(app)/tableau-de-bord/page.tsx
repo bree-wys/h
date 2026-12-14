@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { after } from "next/server";
 import {
   AlertTriangle,
   Building2,
@@ -16,6 +17,7 @@ import { requireAdmin } from "@/lib/auth";
 import { getDashboard } from "@/lib/data";
 import { formatDayLong } from "@/lib/dates";
 import { syncAllAction } from "@/app/actions/properties";
+import { syncStale } from "@/lib/sync";
 import { CleaningCard } from "@/components/cleaning-card";
 import { ActionForm, SubmitButton } from "@/components/forms";
 import { EmptyState, PageHeader, PageSkeleton, Section, Stat } from "@/components/ui";
@@ -24,6 +26,8 @@ export const metadata: Metadata = { title: "Tableau de bord" };
 
 async function Dashboard() {
   const user = await requireAdmin();
+  // Relit en arrière-plan les calendriers Airbnb vieux de plus de 30 min.
+  after(() => syncStale(30));
   const d = await getDashboard();
 
   if (d.propertyCount === 0) {
